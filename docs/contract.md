@@ -36,10 +36,10 @@ sont les adresses versionnées du §4. La release permanente `<app>`, ses noms f
 restent inchangés. Le tag source de l’application est conservé dans le reçu de provenance de l’opérateur.
 
 L’outil ajoute le commentaire HTML réservé `<!-- x-quark-dist: version-only -->` à la fin des notes.
-Le corps des notes approuvé est vérifié séparément du commentaire généré. Le commentaire identifie
-une version distribuée hors canal. L’audit en vérifie les sommes, et conserve comme référence du
-canal la dernière version publiée par la voie `publish`. Une promotion après diffusion directe exige
-une procédure séparée et approuvée. `publish` refuse de reprendre la même release version seule.
+Le corps des notes approuvé est vérifié séparément du commentaire généré. Le commentaire décrit
+le mode de publication initial et reste dans les notes de la release figée. L’audit vérifie les sommes
+de la version directe. Une promotion après diffusion directe exige une procédure séparée et
+approuvée. `publish` refuse de reprendre la même release version seule.
 
 ## 3. Canal `<app>`
 
@@ -48,8 +48,14 @@ une procédure séparée et approuvée. `publish` refuse de reprendre la même r
 | Tag | `<app>`, créé à la première publication avec canal ; jamais supprimé, renommé ni déplacé |
 | Titre | `<Nom> X.Y.Z (dernière version)` |
 | Fichiers à nom fixe | Copies exactes de fichiers de la dernière version, sans numéro de version dans le nom |
-| Manifestes | Copies exactes des manifestes de la dernière version |
+| Manifestes | Copies exactes pour `publish` ; après une promotion séparée, un manifeste peut exister seulement sur le canal et désigner les paquets et signatures de la release versionnée figée |
 | Notes | Générées : liens vers la version, l’historique et les téléchargements permanents |
+
+Lorsqu’une version directe coexiste avec un canal, le contrôle résout la version réellement servie
+à partir des manifestes et téléchargements publics. Un canal composé uniquement de fichiers fixes
+doit permettre un rapprochement unique par leurs empreintes. Les liens fixes historiques restent
+accessibles. Si une version directe plus récente pourrait déjà être servie et que cette référence
+est absente ou incohérente, l’outil refuse la publication qui risquerait un recul.
 
 Noms fixes recommandés : `<Nom>-setup.exe` pour l’installeur Windows, `<Nom>-android.apk` pour
 Android. Un nom fixe est un lien permanent : il se choisit une fois. Un fichier du canal qui ne fait

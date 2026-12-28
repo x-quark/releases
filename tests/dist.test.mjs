@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -86,7 +86,7 @@ const online = (tag, files, extra = {}) => ({
 
 /** The releases as they stand once `pub` is fully published. */
 const published = (pub) => [
-  online(pub.tag, pub.versionFiles, { title: `${pub.name} ${pub.version}` }),
+  online(pub.tag, pub.versionFiles, { title: `${pub.name} ${pub.version}`, body: pub.notes }),
   online(pub.app, [...pub.stable, ...pub.manifests], { title: channelTitle(pub), body: channelNotes(pub) }),
 ];
 
@@ -352,7 +352,7 @@ test('a later direct release remains audited without becoming the version of the
     body: 'Version notes\n\n<!-- x-quark-dist: version-only -->',
   });
   const releases = [...published(old), released];
-  assert.deepEqual(planPublication(old, releases), { steps: [], problems: [], warnings: [] });
+  assert.deepEqual(planPublication(old, releases, old.tag), { steps: [], problems: [], warnings: [] });
   assert.deepEqual(planPublication(direct, releases), { steps: [], problems: [], warnings: [] });
   const { channel, versions } = groupByApp(releases).get('demo');
   const sums = new Map([
@@ -365,8 +365,136 @@ test('a later direct release remains audited without becoming the version of the
     ...old.versionFiles.map((file) => [downloadUrl(repo, old.tag, file.name), file.size]),
   ]);
   const reads = [];
-  const io = { text: async (url) => { reads.push(url); return sums.get(url); }, size: async (url) => sizes.get(url) };
+  const io = {
+    text: async (url) => { reads.push(url); return sums.get(url); },
+    bytes: async (url) => Buffer.from(sums.get(url)),
+    size: async (url) => sizes.get(url),
+    digest: async (url) => old.stable.find((file) => downloadUrl(repo, old.app, file.name) === url)?.digest,
+  };
   assert.deepEqual(await auditApp(repo, 'demo', { channel, versions }, io), []);
   assert.ok(reads.includes(downloadUrl(repo, direct.tag, SUMS_FILE)));
   assert.deepEqual(await auditApp(repo, 'demo', { channel: null, versions: [versions[0]] }, io), []);
+});
+
+function mixedChannel(t, { fixedOnly = false, channelOnDirect = true } = {}) {
+  const old = demo(t);
+  const direct = demo(t, { version: '2.0.0' });
+  const archived = direct.versionFiles.filter((file) => !file.name.endsWith('.json') && file.name !== SUMS_FILE);
+  const checksums = Buffer.from(sumsText(archived));
+  const release = online(direct.tag, [...archived, {
+    name: SUMS_FILE, size: checksums.length, digest: digest(checksums),
+  }], { title: 'Demo 2.0.0', body: 'Notes\n\n<!-- x-quark-dist: version-only -->' });
+  const channelSource = channelOnDirect ? direct : old;
+  const assets = [...channelSource.stable, ...(fixedOnly ? [] : channelSource.manifests)];
+  const channel = online('demo', assets, {
+    title: channelTitle(channelSource),
+    body: channelNotes({ ...channelSource, manifests: fixedOnly ? [] : channelSource.manifests }),
+  });
+  const oldRelease = published(old)[0];
+  const files = new Map([
+    ...old.versionFiles.map((file) => [downloadUrl(repo, old.tag, file.name), readFileSync(file.path)]),
+    ...archived.map((file) => [downloadUrl(repo, direct.tag, file.name), readFileSync(file.path)]),
+    [downloadUrl(repo, direct.tag, SUMS_FILE), checksums],
+    ...assets.map((file) => [downloadUrl(repo, 'demo', file.name), readFileSync(file.path)]),
+  ]);
+  if (fixedOnly) {
+    oldRelease.assets = oldRelease.assets.filter((asset) => asset.name !== 'latest.json' && asset.name !== SUMS_FILE);
+    const oldChecksums = Buffer.from(sumsText(oldRelease.assets));
+    oldRelease.assets.push({ name: SUMS_FILE, size: oldChecksums.length, digest: digest(oldChecksums) });
+    files.delete(downloadUrl(repo, old.tag, 'latest.json'));
+    files.set(downloadUrl(repo, old.tag, SUMS_FILE), oldChecksums);
+  }
+  const releases = [oldRelease, release, channel];
+  const entry = () => groupByApp(releases).get('demo');
+  const bytes = async (url) => {
+    assert.ok(files.has(url), 'Unexpected public read: ' + url);
+    return files.get(url);
+  };
+  const io = {
+    bytes,
+    text: async (url) => (await bytes(url)).toString('utf8'),
+    size: async (url) => files.get(url)?.length ?? null,
+    digest: async (url) => digest(await bytes(url)),
+  };
+  const replaceChannelFile = (name, buffer) => {
+    const asset = { name, size: buffer.length, digest: digest(buffer) };
+    const position = channel.assets.findIndex((file) => file.name === name);
+    if (position === -1) channel.assets.push(asset);
+    else channel.assets[position] = asset;
+    files.set(downloadUrl(repo, 'demo', name), buffer);
+  };
+  return { channel, direct, old, release, releases, entry, files, io, replaceChannelFile };
+}
+
+test('mixed stable: a direct release can become the public reference without an immutable manifest', async (t) => {
+  const state = mixedChannel(t);
+  const latest = state.files.get(downloadUrl(repo, 'demo', 'latest.json'));
+  state.replaceChannelFile('latest.json', Buffer.from(latest.toString().replace('c2lnbmF0dXJl', 'signature 2.0.0')));
+  assert.equal(state.release.assets.some((asset) => asset.name === 'latest.json'), false);
+  assert.deepEqual(await auditApp(repo, 'demo', state.entry(), state.io), []);
+});
+
+test('mixed stable: pending plans require evidence when a higher direct release may already be served', (t) => {
+  const state = mixedChannel(t);
+  const pub = demo(t, { version: '1.2.1' });
+  const plan = planPublication(pub, state.releases);
+  assert.deepEqual(plan.steps, []);
+  assert.match(plan.problems.join('\n'), /version servie.*non vérifiée/);
+});
+
+test('mixed stable: a published signature must match a manifest written only to the channel', async (t) => {
+  const state = mixedChannel(t);
+  assert.match((await auditApp(repo, 'demo', state.entry(), state.io)).join('\n'), /signature.*\.sig/);
+});
+
+test('mixed stable: a stale public manifest body cannot override the release inventory', async (t) => {
+  const state = mixedChannel(t, { channelOnDirect: false });
+  state.files.set(downloadUrl(repo, 'demo', 'latest.json'), Buffer.from(state.direct.manifests[0].text));
+  assert.match((await auditApp(repo, 'demo', state.entry(), state.io)).join('\n'), /latest\.json.*inventaire/);
+});
+
+test('mixed stable: a normal manifest and fixed downloads already moved to a direct release are inconsistent', async (t) => {
+  const state = mixedChannel(t, { channelOnDirect: false });
+  const asset = state.direct.stable[0];
+  state.replaceChannelFile(asset.name, readFileSync(asset.path));
+  assert.match((await auditApp(repo, 'demo', state.entry(), state.io)).join('\n'), /fichiers fixes.*demo-v1\.2\.0/);
+});
+
+test('mixed stable: missing latest.json does not silently become fixed-only when channel notes were edited', async (t) => {
+  const state = mixedChannel(t, { channelOnDirect: false });
+  state.channel.body = 'Operator channel notes';
+  state.channel.assets = state.channel.assets.filter((asset) => asset.name !== 'latest.json');
+  state.files.delete(downloadUrl(repo, 'demo', 'latest.json'));
+  assert.match((await auditApp(repo, 'demo', state.entry(), state.io)).join('\n'), /manifeste absent.*latest\.json/);
+});
+
+test('fixed-only mixed: the published bytes identify the promoted release without a latest.json', async (t) => {
+  const state = mixedChannel(t, { fixedOnly: true });
+  state.channel.body = '';
+  state.channel.title = channelTitle(state.old);
+  assert.deepEqual(await auditApp(repo, 'demo', state.entry(), state.io), []);
+});
+
+test('fixed-only mixed: identical payloads from several releases do not prove one version', async (t) => {
+  const state = mixedChannel(t, { fixedOnly: true });
+  const channelAsset = state.channel.assets[0];
+  const older = state.releases[0];
+  const oldInstaller = older.assets.find(({ name }) => name.endsWith('.exe'));
+  Object.assign(oldInstaller, { size: channelAsset.size, digest: channelAsset.digest });
+  state.files.set(downloadUrl(repo, older.tag, SUMS_FILE), Buffer.from(sumsText(older.assets)));
+  assert.match((await auditApp(repo, 'demo', state.entry(), state.io)).join('\n'), /version unique.*fichiers fixes/);
+});
+
+test('fixed-only mixed: a documented older permanent download is retained', async (t) => {
+  const state = mixedChannel(t, { fixedOnly: true });
+  state.replaceChannelFile('Demo-legacy.exe', readFileSync(state.old.stable[0].path));
+  assert.deepEqual(await auditApp(repo, 'demo', state.entry(), state.io), []);
+});
+
+test('fixed-only mixed: a public download with different bytes at the same size is rejected', async (t) => {
+  const state = mixedChannel(t, { fixedOnly: true });
+  const fixed = state.channel.assets[0];
+  assert.equal(fixed.size, Buffer.byteLength('installer 1.2.0'));
+  state.files.set(downloadUrl(repo, 'demo', fixed.name), Buffer.from('installer 1.2.0'));
+  assert.match((await auditApp(repo, 'demo', state.entry(), state.io)).join('\n'), /Demo-setup\.exe.*empreinte publique/);
 });

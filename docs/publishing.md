@@ -147,9 +147,16 @@ node scripts/dist.mjs check --app rplace    # une application
 
 Pour chaque application, le contrôle vérifie `SHA256SUMS.txt` de chaque version publiée. Lorsqu’un
 canal existe, il vérifie ses fichiers, ses manifestes, ses téléchargements anonymes et sa présence
-au catalogue. Sa référence reste la dernière version publiée avec canal. Une version publiée par
-`publish-version` ne crée pas de canal. Le contrôle passe par `gh` s’il est connecté (brouillons
-visibles), ou par l’API publique.
+au catalogue. En présence de versions directes, le contrôle identifie la version réellement servie
+à partir des fichiers publics. Après une promotion séparée, le manifeste du canal peut désigner les
+paquets et signatures de la release directe figée. Avant chaque action sur le canal, la publication
+relit son état. En coexistence avec une version directe plus récente, le titre, les notes et les
+fichiers d’une version cible déjà publique doivent correspondre à la publication préparée.
+Si le manifeste déclaré est indisponible ou que la version servie reste
+ambiguë, l’opérateur doit réconcilier cet état avant la reprise. La lecture puis l’écriture sont
+deux appels GitHub. L’opérateur sérialise la publication et la promotion du même canal.
+`publish-version` ne crée pas de canal.
+Le contrôle passe par `gh` s’il est connecté (brouillons visibles), ou par l’API publique.
 
 ## 7. Sessions cloud et CI
 
