@@ -905,10 +905,34 @@ async function readChannelPlan(pub) {
   }
 }
 
+function verifiedDirectPlan(pub, { dryRun, expectedPlanSha256 }) {
+  if (!dryRun && expectedPlanSha256 === undefined) {
+    throw new DistError('publish-version exige --expected-plan-sha256 issu de l’essai à blanc approuvé');
+  }
+  if (expectedPlanSha256 !== undefined && !/^[0-9a-f]{64}$/.test(expectedPlanSha256)) {
+    throw new DistError('--expected-plan-sha256 attend une empreinte SHA-256 de 64 caractères hexadécimaux minuscules');
+  }
+  const plan = {
+    format: 'x-quark/dist/version-only@1',
+    repository: pub.repo,
+    tag: pub.tag,
+    title: pub.name + ' ' + pub.version,
+    notesSha256: createHash('sha256').update(pub.notes + '\n').digest('hex'),
+    notesMarker: VERSION_ONLY_MARKER,
+    assets: [...pub.versionFiles].sort(byName).map(({ name, size, digest }) => ({ name, size, digest })),
+  };
+  const sha256 = createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+  if (expectedPlanSha256 !== undefined && expectedPlanSha256 !== sha256) {
+    throw new DistError(pub.tag + ' : le plan direct diffère de l’empreinte approuvée');
+  }
+  return { sha256, ...plan };
+}
+
 async function publishCommand(options) {
   const workDir = mkdtempSync(join(tmpdir(), 'x-quark-dist-'));
   try {
     const pub = preparePublication(options, workDir);
+    const directPlan = pub.versionOnly ? verifiedDirectPlan(pub, options) : null;
     const gh = ghStatus();
     if (!options.dryRun && !gh.authenticated) throw new DistError('gh n’est pas connecté : gh auth login');
     say('▶', `${pub.name} ${pub.version} → ${pub.repo}${options.dryRun ? ' (essai à blanc)' : ''}`);
@@ -917,6 +941,11 @@ async function publishCommand(options) {
     const plan = await planOnlinePublication(pub, releases);
     for (const warning of plan.warnings) say('!', warning);
     if (plan.problems.length) throw new DistError(plan.problems.join('\n  '));
+    if (directPlan) {
+      console.log('  Plan direct SHA-256 ' + directPlan.sha256);
+      console.log('  Notes SHA-256 ' + directPlan.notesSha256);
+      for (const { name, size, digest } of directPlan.assets) console.log('  ' + name + '  ' + size + '  ' + digest);
+    }
     let versionId = pub.versionOnly ? observedVersionId(releases, pub.tag) : undefined;
     if (!plan.steps.length) say('✓', 'tout est déjà en ligne, rien à publier');
     for (const step of plan.steps) say(' ', `à faire : ${describeStep(step, pub)}`);
@@ -1079,7 +1108,8 @@ const USAGE = `Outil de distribution de x-quark/releases
                         --asset <fichier>... [--stable <fichier>=<NomFixe>]...
                         [--manifest <fichier>]... [--repo <owner/nom>] [--dry-run]
   node dist.mjs publish-version --app <app> --name <Nom> --version <X.Y.Z> --notes <notes.md>
-                                --asset <fichier>... [--dry-run]
+                                --asset <fichier>... --expected-plan-sha256 <empreinte>
+                                (--dry-run permet de calculer cette empreinte sans publier)
   node dist.mjs check   [--app <app>] [--repo <owner/nom>]
 
 Contrat : https://github.com/${DEFAULT_REPO}/blob/main/docs/contract.md`;
@@ -1088,7 +1118,10 @@ export function parseArgs(argv) {
   const [command, ...rest] = argv;
   const options = { command, assets: [], stable: [], manifests: [], dryRun: false, help: false };
   const lists = { '--asset': 'assets', '--stable': 'stable', '--manifest': 'manifests' };
-  const values = { '--app': 'app', '--name': 'name', '--version': 'version', '--notes': 'notes', '--repo': 'repo' };
+  const values = {
+    '--app': 'app', '--name': 'name', '--version': 'version', '--notes': 'notes', '--repo': 'repo',
+    '--expected-plan-sha256': 'expectedPlanSha256',
+  };
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i];
     if (arg === '--dry-run') options.dryRun = true;
@@ -1098,10 +1131,18 @@ export function parseArgs(argv) {
       if (value === undefined || value.startsWith('--')) throw new DistError(`valeur manquante pour ${arg}`);
       i += 1;
       if (lists[arg]) options[lists[arg]].push(value);
-      else options[values[arg]] = value;
+      else {
+        if (arg === '--expected-plan-sha256' && options.expectedPlanSha256 !== undefined) {
+          throw new DistError('--expected-plan-sha256 apparaît deux fois');
+        }
+        options[values[arg]] = value;
+      }
     } else {
       throw new DistError(`option inconnue : ${arg}`);
     }
+  }
+  if (options.expectedPlanSha256 !== undefined && command !== 'publish-version') {
+    throw new DistError('--expected-plan-sha256 est réservé à publish-version');
   }
   return options;
 }

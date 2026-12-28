@@ -30,7 +30,10 @@ nouvelle version.
 ### Diffusion directe sans promotion
 
 `publish-version` publie uniquement `<app>-vX.Y.Z` dans `x-quark/releases`, avec les fichiers versionnés
-et `SHA256SUMS.txt`. Une approbation explicite porte sur la version, les notes et les fichiers exacts.
+et `SHA256SUMS.txt`. Une approbation explicite porte sur l’empreinte du plan de l’essai à blanc,
+qui lie le dépôt, le tag, le titre, les notes et la liste des fichiers avec leurs tailles et empreintes.
+La publication exige cette empreinte via `--expected-plan-sha256` et refuse tout écart avant
+d’interroger GitHub.
 Aucun `--stable`, `--manifest` ou `latest.json` n’entre dans cette opération. Les liens de téléchargement
 sont les adresses versionnées du §4. La release permanente `<app>`, ses noms fixes et son manifeste
 restent inchangés. Le tag source de l’application est conservé dans le reçu de provenance de l’opérateur.

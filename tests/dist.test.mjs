@@ -295,6 +295,11 @@ test('command line options', () => {
   assert.equal(options.dryRun, true);
   assert.throws(() => parseArgs(['publish', '--app']), /valeur manquante/);
   assert.throws(() => parseArgs(['publish', '--nope', 'x']), /option inconnue/);
+  const seal = '0'.repeat(64);
+  assert.equal(parseArgs(['publish-version', '--expected-plan-sha256', seal]).expectedPlanSha256, seal);
+  assert.throws(() => parseArgs(['publish', '--expected-plan-sha256', seal]), /réservé à publish-version/);
+  assert.throws(() => parseArgs(['check', '--expected-plan-sha256', seal]), /réservé à publish-version/);
+  assert.throws(() => parseArgs(['publish-version', '--expected-plan-sha256', seal, '--expected-plan-sha256', seal]), /deux fois/);
 });
 
 test('publish-version plans only the version release and leaves an existing channel unchanged', (t) => {

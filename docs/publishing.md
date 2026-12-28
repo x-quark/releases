@@ -100,14 +100,20 @@ utiliser uniquement des fichiers versionnés, leurs signatures et les sommes de 
 node dist.mjs publish-version --app x-tools --name x-tools --version 2.0.0 \
   --notes notes.md --asset x-tools-2.0.0-windows-x64-setup.exe \
   --asset x-tools-2.0.0-windows-x64-setup.exe.sig --asset x-tools-2.0.0-android.apk \
-  --asset x-tools-2.0.0-android.apk.sig --dry-run
+  --asset x-tools-2.0.0-android.apk.sig --asset SHA256SUMS.txt --dry-run
 ```
 
-L’essai doit viser seulement le tag `x-tools-v2.0.0` de `x-quark/releases`. Retirer `--dry-run`
-uniquement après l’autorisation effective de la publication. Le mode refuse `--stable`, `--manifest`,
-`latest.json` et un autre dépôt. Il copie et revalide les fichiers avant leur envoi, puis relit la
-version et vérifie anonymement l’empreinte de tous les téléchargements versionnés. Relever le
-même identifiant de release et les notes, en distinguant le commentaire de distribution généré.
+L’essai doit viser seulement le tag `x-tools-v2.0.0` de `x-quark/releases`. Comparer les lignes
+des notes et des fichiers avec le reçu local, puis soumettre au mainteneur l’empreinte affichée
+`Plan direct SHA-256`, le tag source, le commit source et le pin de l’outil. Après son accord sur
+ces éléments, remplacer `--dry-run` par `--expected-plan-sha256 <empreinte-approuvée>`. L’outil
+refuse un plan absent ou divergent avant d’interroger GitHub. Garder la même empreinte en cas de
+reprise. Un nouvel essai produit une nouvelle demande d’approbation si son contenu change.
+
+Le mode refuse `--stable`, `--manifest`, `latest.json` et un autre dépôt. Il copie et revalide
+les fichiers avant leur envoi, puis relit la version et vérifie anonymement l’empreinte de tous
+les téléchargements versionnés. Relever le même identifiant de release et les notes, en
+distinguant le commentaire de distribution généré.
 
 Une release publique complète, à l’identité et aux octets identiques, est revérifiée sans écriture.
 Sur résultat incertain, brouillon existant ou release partielle, l’opérateur relit la liste complète
