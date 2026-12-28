@@ -296,3 +296,77 @@ test('command line options', () => {
   assert.throws(() => parseArgs(['publish', '--app']), /valeur manquante/);
   assert.throws(() => parseArgs(['publish', '--nope', 'x']), /option inconnue/);
 });
+
+test('publish-version plans only the version release and leaves an existing channel unchanged', (t) => {
+  const { dir, write } = workspace(t);
+  const old = demo(t);
+  const pub = preparePublication({
+    command: 'publish-version',
+    app: 'demo',
+    name: 'Demo',
+    version: '2.0.0',
+    notes: write('notes.md', 'Version notes'),
+    assets: [write('Demo_2.0.0.exe', 'installer'), write('Demo_2.0.0.exe.sig', 'signature')],
+  }, dir);
+  const releases = published(old);
+  const planned = planPublication(pub, releases);
+  assert.deepEqual(planned.problems, []);
+  assert.deepEqual(planned.steps.map(({ kind }) => kind), ['create-version']);
+  assert.deepEqual(pub.versionFiles.map(({ name }) => name), ['Demo_2.0.0.exe', 'Demo_2.0.0.exe.sig', SUMS_FILE]);
+  const args = ghArgs(planned.steps[0], pub, { notes: 'notes.md', file: ({ name }) => name });
+  assert.deepEqual(args.slice(0, 3), ['release', 'create', 'demo-v2.0.0']);
+  assert.equal(args.includes('--latest=false'), true);
+  assert.equal(args.includes('--clobber'), false);
+});
+
+test('publish-version rejects channel options and requires a versioned payload', (t) => {
+  const { dir, write } = workspace(t);
+  const options = {
+    command: 'publish-version',
+    app: 'demo',
+    name: 'Demo',
+    version: '2.0.0',
+    notes: write('notes.md', 'Version notes'),
+    assets: [write('Demo_2.0.0.exe', 'installer')],
+  };
+  assert.throws(() => preparePublication({ ...options, stable: ['unused'] }, dir), /refuse --stable et --manifest/);
+  assert.throws(() => preparePublication({ ...options, manifests: ['unused'] }, dir), /refuse --stable et --manifest/);
+  assert.throws(() => preparePublication({ ...options, repo: 'demo/private' }, dir), /exige x-quark\/releases/);
+  assert.throws(() => preparePublication({ ...options, assets: [write('Latest.JSON', '{}')] }, dir), /refuse latest\.json/);
+  assert.throws(() => preparePublication({ ...options, assets: [write(SUMS_FILE, '')] }, dir), /au moins un fichier/);
+});
+
+test('a later direct release remains audited without becoming the version of the standing channel', async (t) => {
+  const old = demo(t);
+  const { dir, write } = workspace(t);
+  const direct = preparePublication({
+    command: 'publish-version',
+    app: 'demo',
+    name: 'Demo',
+    version: '2.0.0',
+    notes: write('notes.md', 'Version notes'),
+    assets: [write('Demo_2.0.0.exe', 'installer')],
+  }, dir);
+  const released = online(direct.tag, direct.versionFiles, {
+    title: 'Demo 2.0.0',
+    body: 'Version notes\n\n<!-- x-quark-dist: version-only -->',
+  });
+  const releases = [...published(old), released];
+  assert.deepEqual(planPublication(old, releases), { steps: [], problems: [], warnings: [] });
+  assert.deepEqual(planPublication(direct, releases), { steps: [], problems: [], warnings: [] });
+  const { channel, versions } = groupByApp(releases).get('demo');
+  const sums = new Map([
+    [downloadUrl(repo, old.tag, SUMS_FILE), sumsText(old.versionFiles)],
+    [downloadUrl(repo, direct.tag, SUMS_FILE), sumsText(direct.versionFiles)],
+    [downloadUrl(repo, old.app, 'latest.json'), old.manifests[0].text],
+  ]);
+  const sizes = new Map([
+    ...old.stable.map((file) => [downloadUrl(repo, old.app, file.name), file.size]),
+    ...old.versionFiles.map((file) => [downloadUrl(repo, old.tag, file.name), file.size]),
+  ]);
+  const reads = [];
+  const io = { text: async (url) => { reads.push(url); return sums.get(url); }, size: async (url) => sizes.get(url) };
+  assert.deepEqual(await auditApp(repo, 'demo', { channel, versions }, io), []);
+  assert.ok(reads.includes(downloadUrl(repo, direct.tag, SUMS_FILE)));
+  assert.deepEqual(await auditApp(repo, 'demo', { channel: null, versions: [versions[0]] }, io), []);
+});

@@ -90,6 +90,31 @@ L’outil :
 Il est idempotent : après une interruption, relancer la même commande termine la publication ; si
 tout est déjà en ligne, il ne fait rien.
 
+### Publier uniquement une version
+
+Pour une diffusion directe approuvée, le mode `publish-version` s’exécute en local avec l’outil
+épinglé. Après vérification du reçu de provenance et approbation de l’inventaire et des notes,
+utiliser uniquement des fichiers versionnés, leurs signatures et les sommes de contrôle.
+
+```bash
+node dist.mjs publish-version --app x-tools --name x-tools --version 2.0.0 \
+  --notes notes.md --asset x-tools-2.0.0-windows-x64-setup.exe \
+  --asset x-tools-2.0.0-windows-x64-setup.exe.sig --asset x-tools-2.0.0-android.apk \
+  --asset x-tools-2.0.0-android.apk.sig --dry-run
+```
+
+L’essai doit viser seulement le tag `x-tools-v2.0.0` de `x-quark/releases`. Retirer `--dry-run`
+uniquement après l’autorisation effective de la publication. Le mode refuse `--stable`, `--manifest`,
+`latest.json` et un autre dépôt. Il copie et revalide les fichiers avant leur envoi, puis relit la
+version et vérifie anonymement l’empreinte de tous les téléchargements versionnés. Relever le
+même identifiant de release et les notes, en distinguant le commentaire de distribution généré.
+
+Une release publique complète, à l’identité et aux octets identiques, est revérifiée sans écriture.
+Sur résultat incertain, brouillon existant ou release partielle, l’opérateur relit la liste complète
+avec les brouillons, et conserve tout identifiant déjà observé avant de décider d’une récupération.
+La commande refuse de compléter un brouillon ou une version publique partielle. Ne pas répéter une
+création dont l’issue est indéterminée. Le passage au canal est une autre opération soumise à accord.
+
 ## 4. Première publication d’une application
 
 1. Choisir `<app>` et les noms fixes (contrat §1 et §3) : ils ne changeront plus.
@@ -120,10 +145,11 @@ node scripts/dist.mjs check                 # tous les canaux et le catalogue
 node scripts/dist.mjs check --app rplace    # une application
 ```
 
-Pour chaque application : version la plus récente, `SHA256SUMS.txt` de chaque version, fichiers du
-canal identiques à des fichiers de la dernière version, manifestes valides, téléchargements
-anonymes, présence au catalogue. Le contrôle passe par `gh` s’il est connecté (brouillons visibles),
-sinon par l’API publique.
+Pour chaque application, le contrôle vérifie `SHA256SUMS.txt` de chaque version publiée. Lorsqu’un
+canal existe, il vérifie ses fichiers, ses manifestes, ses téléchargements anonymes et sa présence
+au catalogue. Sa référence reste la dernière version publiée avec canal. Une version publiée par
+`publish-version` ne crée pas de canal. Le contrôle passe par `gh` s’il est connecté (brouillons
+visibles), ou par l’API publique.
 
 ## 7. Sessions cloud et CI
 

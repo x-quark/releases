@@ -18,6 +18,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,
+  mkdirSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -32,6 +33,7 @@ import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_REPO = 'x-quark/releases';
 export const SUMS_FILE = 'SHA256SUMS.txt';
+const VERSION_ONLY_MARKER = '<!-- x-quark-dist: version-only -->';
 
 const SLUG = '[a-z0-9]+(?:-[a-z0-9]+)*';
 const SEMVER = '(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)';
@@ -232,6 +234,11 @@ function assertUnique(names, where) {
  */
 export function preparePublication(options, workDir) {
   const repo = options.repo ?? DEFAULT_REPO;
+  const versionOnly = options.command === 'publish-version';
+  if (versionOnly && repo !== DEFAULT_REPO) throw new DistError(`publish-version exige ${DEFAULT_REPO}`);
+  if (versionOnly && (options.stable?.length || options.manifests?.length)) {
+    throw new DistError('publish-version refuse --stable et --manifest');
+  }
   if (!REPO_RE.test(repo)) throw new DistError(`dépôt invalide : ${repo}`);
   assertApp(options.app);
   assertVersion(options.version);
@@ -241,8 +248,15 @@ export function preparePublication(options, workDir) {
   if (!existsSync(options.notes)) throw new DistError(`fichier introuvable : ${options.notes}`);
   const notes = readFileSync(options.notes, 'utf8').replace(/\r\n/g, '\n').trim();
   if (!notes) throw new DistError('les notes de version sont vides');
+  if (notes.includes(VERSION_ONLY_MARKER)) throw new DistError('marqueur de distribution réservé dans les notes');
 
   const assets = (options.assets ?? []).map((path) => readLocal(path));
+  if (versionOnly) {
+    if (!assets.some((file) => file.name !== SUMS_FILE)) throw new DistError('publish-version exige au moins un fichier de version');
+    if (assets.some((file) => file.name.toLowerCase() === 'latest.json')) {
+      throw new DistError('publish-version refuse latest.json, y compris via --asset');
+    }
+  }
   const stable = (options.stable ?? []).map((spec) => {
     const at = spec.lastIndexOf('=');
     if (at <= 0 || at === spec.length - 1) throw new DistError(`--stable attend <fichier>=<NomFixe> : ${spec}`);
@@ -256,12 +270,20 @@ export function preparePublication(options, workDir) {
     return { ...source, name: fixed };
   });
   const manifests = (options.manifests ?? []).map((path) => ({ ...readLocal(path), text: readFileSync(path, 'utf8') }));
-  if (!stable.length && !manifests.length) {
+  if (!versionOnly && !stable.length && !manifests.length) {
     throw new DistError('le canal a besoin d’au moins un --stable ou un --manifest');
   }
 
   let versionFiles = [...assets, ...manifests];
   const sums = versionFiles.find((file) => file.name === SUMS_FILE);
+  if (versionOnly) {
+    // All version-only assets share one staging directory, including generated checksums.
+    const names = versionFiles.map((file) => file.name);
+    if (!sums) names.push(SUMS_FILE);
+    const dotted = names.find((name) => name.endsWith('.'));
+    if (dotted) throw new DistError('nom de fichier terminé par un point : ' + dotted);
+    assertUnique(names.map((name) => name.toLowerCase()), 'release de version (casse ignorée)');
+  }
   if (sums) {
     const problems = sumsProblems(readFileSync(sums.path, 'utf8'), versionFiles);
     if (problems.length) throw new DistError(`${SUMS_FILE} fourni incomplet :\n  ${problems.join('\n  ')}`);
@@ -286,6 +308,7 @@ export function preparePublication(options, workDir) {
     version: options.version,
     tag: versionTag(options.app, options.version),
     notes,
+    versionOnly,
     versionFiles,
     stable,
     manifests,
@@ -312,9 +335,11 @@ export function channelNotes(pub) {
 }
 
 const normalizeText = (text) => String(text ?? '').replace(/\r\n/g, '\n').trim();
+const isVersionOnly = (release) => normalizeText(release.body).endsWith(`\n\n${VERSION_ONLY_MARKER}`);
+const versionNotes = (pub) => pub.versionOnly ? `${pub.notes}\n\n${VERSION_ONLY_MARKER}` : pub.notes;
 
 /**
- * Steps that `publish` must run, in contract order, given every release of the
+ * Steps of the selected publication, in contract order, given every release of the
  * repository; plus blocking problems and warnings. Pure.
  */
 export function planPublication(pub, releases) {
@@ -323,22 +348,40 @@ export function planPublication(pub, releases) {
   const warnings = [];
 
   const newer = releases
+    .filter((release) => pub.versionOnly || !isVersionOnly(release))
     .map((release) => parseTag(release.tag))
     .filter((tag) => tag.kind === 'version' && tag.app === pub.app && compareVersions(tag.version, pub.version) > 0)
     .map((tag) => tag.version)
     .sort(compareVersions);
-  if (newer.length) problems.push(`${pub.app} ${newer.at(-1)} est déjà publiée : le canal ne revient jamais en arrière`);
+  if (newer.length) {
+    const reason = pub.versionOnly ? '' : ' : le canal ne revient jamais en arrière';
+    problems.push(`${pub.app} ${newer.at(-1)} est déjà publiée${reason}`);
+  }
 
-  const version = releases.find((release) => release.tag === pub.tag);
+  const matches = releases.filter((release) => release.tag === pub.tag);
+  const [version] = matches;
+  if (pub.versionOnly && matches.length > 1) {
+    problems.push(`${pub.tag} : plusieurs releases pour un même tag`);
+    return { steps, problems, warnings };
+  }
+  if (version && !pub.versionOnly && isVersionOnly(version)) {
+    problems.push(`${pub.tag} : version publiée sans canal ; une bascule séparée est requise`);
+    return { steps, problems, warnings };
+  }
   if (!version) {
     steps.push({ kind: 'create-version', files: pub.versionFiles });
   } else {
+    if (pub.versionOnly && (version.draft || version.prerelease || version.title !== `${pub.name} ${pub.version}` ||
+      normalizeText(version.body) !== versionNotes(pub))) {
+      problems.push(`${pub.tag} : état, titre ou notes divergents ; vérifier la release existante sans la modifier`);
+    }
     const online = new Map(version.assets.map((asset) => [asset.name, asset]));
+    if (pub.versionOnly && online.size !== version.assets.length) problems.push(`${pub.tag} : noms de fichiers dupliqués`);
     const missing = [];
     for (const file of pub.versionFiles) {
       const asset = online.get(file.name);
       if (!asset) missing.push(file);
-      else if (asset.digest !== file.digest) {
+      else if (asset.digest !== file.digest || (pub.versionOnly && asset.size !== file.size)) {
         problems.push(`${pub.tag} : ${file.name} est déjà en ligne avec un autre contenu ; une version publiée ne change plus`);
       }
     }
@@ -346,9 +389,14 @@ export function planPublication(pub, releases) {
     if (unknown.length) {
       problems.push(`${pub.tag} contient des fichiers absents de cette publication : ${unknown.map((a) => a.name).join(', ')}`);
     }
-    if (missing.length) steps.push({ kind: 'upload-version', files: missing });
-    if (version.draft) steps.push({ kind: 'publish-version' });
+    if (pub.versionOnly) {
+      if (missing.length) problems.push(`${pub.tag} : fichiers manquants dans la release existante`);
+    } else {
+      if (missing.length) steps.push({ kind: 'upload-version', files: missing });
+      if (version.draft) steps.push({ kind: 'publish-version' });
+    }
   }
+  if (pub.versionOnly) return { steps, problems, warnings };
 
   const title = channelTitle(pub);
   const body = channelNotes(pub);
@@ -442,8 +490,7 @@ export function groupByApp(releases) {
  * public file; `io.size(url)` returns the size of a public download, or null.
  */
 export async function auditApp(repo, app, { channel, versions }, io) {
-  const latest = versions[0];
-  if (!latest) return [`aucune release ${app}-vX.Y.Z publiée`];
+  if (!versions.length) return [`aucune release ${app}-vX.Y.Z publiée`];
   const problems = [];
   for (const release of versions) {
     if (!release.assets.some((asset) => asset.name === SUMS_FILE)) {
@@ -453,6 +500,8 @@ export async function auditApp(repo, app, { channel, versions }, io) {
     const text = await io.text(downloadUrl(repo, release.tag, SUMS_FILE));
     for (const problem of sumsProblems(text, release.assets)) problems.push(`${release.tag} : ${problem}`);
   }
+  const latest = versions.find((release) => !isVersionOnly(release));
+  if (!latest) return channel ? [...problems, `canal ${app} sans release de référence`] : problems;
   if (!channel) return [...problems, `canal ${app} absent`];
   if (!channel.assets.length) problems.push(`canal ${app} vide`);
 
@@ -503,6 +552,7 @@ function ghRun(args) {
 
 function toRelease(raw) {
   return {
+    id: raw.id,
     tag: raw.tag_name,
     title: raw.name ?? '',
     body: raw.body ?? '',
@@ -510,6 +560,19 @@ function toRelease(raw) {
     prerelease: Boolean(raw.prerelease),
     assets: (raw.assets ?? []).map((asset) => ({ name: asset.name, size: asset.size, digest: asset.digest ?? null })),
   };
+}
+
+function observedVersionId(releases, tag, expectedId) {
+  const matches = releases.filter((release) => release.tag === tag);
+  if (!matches.length) return expectedId;
+  if (matches.length > 1) throw new DistError(tag + ' : plusieurs releases pour un même tag');
+
+  const [{ id }] = matches;
+  if (!Number.isSafeInteger(id) || id <= 0) throw new DistError(tag + ' : identifiant de release invalide');
+  if (expectedId !== undefined && id !== expectedId) {
+    throw new DistError(tag + ' : identité de release différente de la première observation');
+  }
+  return id;
 }
 
 /** Every release; drafts are only visible through an authenticated `gh`. */
@@ -567,12 +630,44 @@ async function readCatalog(repo) {
 async function readPublicDigest(url) {
   const response = await fetch(url, { headers: { 'User-Agent': USER_AGENT } });
   if (!response.ok) throw new DistError(`${url} : HTTP ${response.status}`);
-  return `sha256:${createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex')}`;
+  const hash = createHash('sha256');
+  for await (const chunk of response.body) hash.update(chunk);
+  return `sha256:${hash.digest('hex')}`;
 }
 
 /** Problems of a finished publication, read back anonymously. */
-async function verifyOnline(pub) {
+async function verifyOnline(pub, versionId) {
   const failures = [];
+  if (pub.versionOnly) {
+    for (const file of pub.versionFiles) {
+      const url = downloadUrl(pub.repo, pub.tag, file.name);
+      try {
+        if ((await readPublicDigest(url)) !== file.digest) failures.push(`${url} : contenu différent du fichier vérifié`);
+      } catch (error) {
+        failures.push(error.message);
+      }
+    }
+    if (failures.length) return failures;
+
+    let release;
+    try {
+      const url = 'https://api.github.com/repos/' + pub.repo + '/releases/tags/' + pub.tag;
+      const response = await fetch(url, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': USER_AGENT, 'Cache-Control': 'no-cache' },
+      });
+      if (!response.ok) throw new DistError(url + ' : HTTP ' + response.status);
+      const raw = await response.json();
+      if (raw.draft !== false || raw.prerelease !== false) {
+        throw new DistError(pub.tag + ' : release publique attendue');
+      }
+      release = toRelease(raw);
+    } catch (error) {
+      return [error.message];
+    }
+    if (release.tag !== pub.tag) throw new DistError(pub.tag + ' : le tag public est différent du tag attendu');
+    observedVersionId([release], pub.tag, versionId);
+    return planPublication(pub, [release]).problems;
+  }
   const sizes = new Map(pub.versionFiles.map((file) => [downloadUrl(pub.repo, pub.tag, file.name), file.size]));
   for (const file of pub.manifests) {
     const url = downloadUrl(pub.repo, pub.app, file.name);
@@ -609,9 +704,11 @@ async function publishCommand(options) {
     if (!options.dryRun && !gh.authenticated) throw new DistError('gh n’est pas connecté : gh auth login');
     say('▶', `${pub.name} ${pub.version} → ${pub.repo}${options.dryRun ? ' (essai à blanc)' : ''}`);
 
-    const plan = planPublication(pub, await listReleases(pub.repo, gh.authenticated));
+    const releases = await listReleases(pub.repo, gh.authenticated);
+    const plan = planPublication(pub, releases);
     for (const warning of plan.warnings) say('!', warning);
     if (plan.problems.length) throw new DistError(plan.problems.join('\n  '));
+    let versionId = pub.versionOnly ? observedVersionId(releases, pub.tag) : undefined;
     if (!plan.steps.length) say('✓', 'tout est déjà en ligne, rien à publier');
     for (const step of plan.steps) say(' ', `à faire : ${describeStep(step, pub)}`);
     if (options.dryRun) {
@@ -621,9 +718,25 @@ async function publishCommand(options) {
 
     const notes = join(workDir, 'notes.md');
     const channelNotesFile = join(workDir, 'channel.md');
-    writeFileSync(notes, pub.notes);
-    writeFileSync(channelNotesFile, channelNotes(pub));
+    writeFileSync(notes, versionNotes(pub));
     const paths = { notes, channelNotes: channelNotesFile, file: (file) => stage(file, workDir) };
+    if (pub.versionOnly && plan.steps.length) {
+      const stagedDir = join(workDir, 'assets');
+      mkdirSync(stagedDir);
+      const staged = new Map();
+      for (const file of pub.versionFiles) {
+        const path = join(stagedDir, file.name);
+        copyFileSync(file.path, path);
+        const copy = readLocal(path);
+        if (copy.digest !== file.digest || copy.size !== file.size) {
+          throw new DistError(`${file.name} a changé avant publication`);
+        }
+        staged.set(file.name, path);
+      }
+      paths.file = (file) => staged.get(file.name);
+    } else if (!pub.versionOnly) {
+      writeFileSync(channelNotesFile, channelNotes(pub));
+    }
     for (const step of plan.steps) {
       say('▶', describeStep(step, pub));
       ghRun(ghArgs(step, pub, paths));
@@ -631,7 +744,9 @@ async function publishCommand(options) {
 
     let after;
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      after = planPublication(pub, await listReleases(pub.repo, true));
+      const observed = await listReleases(pub.repo, true);
+      if (pub.versionOnly) versionId = observedVersionId(observed, pub.tag, versionId);
+      after = planPublication(pub, observed);
       if (!after.steps.length && !after.problems.length) break;
       await sleep(2000 * attempt);
     }
@@ -641,7 +756,7 @@ async function publishCommand(options) {
     }
     let failures = [];
     for (let attempt = 1; attempt <= 4; attempt += 1) {
-      failures = await verifyOnline(pub);
+      failures = await verifyOnline(pub, versionId);
       if (!failures.length) break;
       await sleep(2000 * attempt);
     }
@@ -649,13 +764,16 @@ async function publishCommand(options) {
 
     say('✓', `${pub.name} ${pub.version} ${plan.steps.length ? 'publiée' : 'vérifiée'} dans ${pub.repo}`);
     console.log(`  Version         https://github.com/${pub.repo}/releases/tag/${pub.tag}`);
+    if (pub.versionOnly) console.log('  Identifiant de release  ' + versionId);
     for (const file of pub.stable) console.log(`  Téléchargement  ${downloadUrl(pub.repo, pub.app, file.name)}`);
     for (const file of pub.manifests) console.log(`  Mises à jour    ${downloadUrl(pub.repo, pub.app, file.name)}`);
-    try {
-      const missing = catalogProblems(pub.repo, [pub.app], await readCatalog(pub.repo), { orphans: false });
-      if (missing.length) say('!', `à ajouter au catalogue de ${pub.repo} (README.md et README.fr.md, par PR)`);
-    } catch {
-      say('!', `catalogue de ${pub.repo} illisible : vérifier que ${pub.app} y figure`);
+    if (!pub.versionOnly) {
+      try {
+        const missing = catalogProblems(pub.repo, [pub.app], await readCatalog(pub.repo), { orphans: false });
+        if (missing.length) say('!', `à ajouter au catalogue de ${pub.repo} (README.md et README.fr.md, par PR)`);
+      } catch {
+        say('!', `catalogue de ${pub.repo} illisible : vérifier que ${pub.app} y figure`);
+      }
     }
     return 0;
   } finally {
@@ -697,8 +815,13 @@ async function checkCommand(options) {
       say('✗', app);
       for (const problem of problems) console.log(`  - ${problem}`);
     } else {
-      const files = entry.channel.assets.map((asset) => asset.name).join(', ');
-      say('✓', `${app} ${entry.versions[0].version} · canal : ${files}`);
+      if (entry.channel) {
+        const files = entry.channel.assets.map((asset) => asset.name).join(', ');
+        const version = entry.versions.find((release) => !isVersionOnly(release)).version;
+        say('✓', `${app} ${version} · canal : ${files}`);
+      } else {
+        say('✓', `${app} ${entry.versions[0].version} · publication sans canal`);
+      }
     }
   }
 
@@ -721,6 +844,8 @@ const USAGE = `Outil de distribution de x-quark/releases
   node dist.mjs publish --app <app> --name <Nom> --version <X.Y.Z> --notes <notes.md>
                         --asset <fichier>... [--stable <fichier>=<NomFixe>]...
                         [--manifest <fichier>]... [--repo <owner/nom>] [--dry-run]
+  node dist.mjs publish-version --app <app> --name <Nom> --version <X.Y.Z> --notes <notes.md>
+                                --asset <fichier>... [--dry-run]
   node dist.mjs check   [--app <app>] [--repo <owner/nom>]
 
 Contrat : https://github.com/${DEFAULT_REPO}/blob/main/docs/contract.md`;
@@ -753,7 +878,7 @@ export async function main(argv) {
     console.log(USAGE);
     return 0;
   }
-  if (options.command === 'publish') return publishCommand(options);
+  if (options.command === 'publish' || options.command === 'publish-version') return publishCommand(options);
   if (options.command === 'check') return checkCommand(options);
   throw new DistError(`commande inconnue : ${options.command}`);
 }

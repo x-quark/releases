@@ -19,7 +19,7 @@ avec Max avant la première publication. Il ne change jamais.
 | --- | --- |
 | Tag | `<app>-vX.Y.Z`, version SemVer stable, sans préversion |
 | Titre | `<Nom> X.Y.Z` |
-| Notes | Section de la version dans le journal des versions de l’application, en français |
+| Notes | Section de la version dans le journal des versions de l’application, en français. Pour une diffusion directe sans promotion, la langue publique du projet est admise avec l’accord de Max sur ce corps exact. |
 | Fichiers | Installeurs et paquets sous leur nom versionné, signatures de mise à jour (`.sig`), manifestes, `SHA256SUMS.txt` |
 | Latest | Jamais demandé (`--latest=false`) |
 
@@ -27,11 +27,25 @@ avec Max avant la première publication. Il ne change jamais.
 fourni. Une release de version publiée ne change plus : un fichier faux se corrige en publiant une
 nouvelle version.
 
+### Diffusion directe sans promotion
+
+`publish-version` publie uniquement `<app>-vX.Y.Z` dans `x-quark/releases`, avec les fichiers versionnés
+et `SHA256SUMS.txt`. Une approbation explicite porte sur la version, les notes et les fichiers exacts.
+Aucun `--stable`, `--manifest` ou `latest.json` n’entre dans cette opération. Les liens de téléchargement
+sont les adresses versionnées du §4. La release permanente `<app>`, ses noms fixes et son manifeste
+restent inchangés. Le tag source de l’application est conservé dans le reçu de provenance de l’opérateur.
+
+L’outil ajoute le commentaire HTML réservé `<!-- x-quark-dist: version-only -->` à la fin des notes.
+Le corps des notes approuvé est vérifié séparément du commentaire généré. Le commentaire identifie
+une version distribuée hors canal. L’audit en vérifie les sommes, et conserve comme référence du
+canal la dernière version publiée par la voie `publish`. Une promotion après diffusion directe exige
+une procédure séparée et approuvée. `publish` refuse de reprendre la même release version seule.
+
 ## 3. Canal `<app>`
 
 | Élément | Règle |
 | --- | --- |
-| Tag | `<app>`, créé à la première publication ; jamais supprimé, renommé ni déplacé |
+| Tag | `<app>`, créé à la première publication avec canal ; jamais supprimé, renommé ni déplacé |
 | Titre | `<Nom> X.Y.Z (dernière version)` |
 | Fichiers à nom fixe | Copies exactes de fichiers de la dernière version, sans numéro de version dans le nom |
 | Manifestes | Copies exactes des manifestes de la dernière version |
@@ -74,6 +88,8 @@ adresse de dépôt privé, une adresse vers le canal ou vers une autre version.
   refusé.
 
 ## 6. Ordre de publication
+
+L’opération `publish` comprend la mise à jour du canal dans cet ordre.
 
 1. Release de version complète, `SHA256SUMS.txt` compris.
 2. Fichiers à nom fixe du canal.

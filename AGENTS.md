@@ -30,6 +30,8 @@ Le contrat complet est [docs/contract.md](docs/contract.md). L’essentiel :
 - `<app>` : identifiant court et stable, en minuscules (`rplace`, `x-tools`, `cosmos`), unique
   dans ce dépôt toutes organisations confondues.
 - Release de version `<app>-vX.Y.Z` : tous les fichiers de la version ; jamais modifiée.
+- `publish-version` permet la diffusion directe d’une version à son adresse versionnée. La release
+  du canal, les fichiers à nom fixe et le manifeste restent inchangés.
 - Canal `<app>` : release permanente, fichiers à nom fixe sans numéro de version
   (`Rplace-setup.exe`) et manifeste `latest.json` ; jamais supprimé, renommé ni vidé.
 - Les applications lisent `https://github.com/x-quark/releases/releases/download/<app>/latest.json` ;
@@ -40,8 +42,9 @@ Le contrat complet est [docs/contract.md](docs/contract.md). L’essentiel :
 
 ## 4. Publier
 
-- Toujours passer par `scripts/dist.mjs publish`, téléchargé par le dépôt de l’application à un SHA
-  de commit complet de ce dépôt, jamais `main` : [docs/publishing.md](docs/publishing.md).
+- Toujours utiliser `scripts/dist.mjs`, téléchargé par le dépôt de l’application à un SHA de commit
+  complet de ce dépôt. Utiliser `publish` pour la procédure avec canal et `publish-version` pour la
+  diffusion directe approuvée. Voir [docs/publishing.md](docs/publishing.md).
 - Publier en local, sur la machine de Max, avec `gh` connecté. Pas de CI sans demande explicite.
 - Ne jamais publier une version sans l’accord explicite de Max pour cette version.
 - Toujours essayer d’abord avec `--dry-run`.
