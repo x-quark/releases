@@ -233,8 +233,24 @@ test('gh arguments keep releases out of Latest and replace channel files', (t) =
   assert.deepEqual(createArgs.slice(0, 3), ['release', 'create', 'demo-v1.2.0']);
   assert.ok(createArgs.includes('--latest=false'));
   assert.deepEqual(ghArgs(upload, pub, paths), [
-    'release', 'upload', 'demo', 'Demo-setup.exe', '--repo', repo, '--clobber',
+    'release', 'upload', 'demo', 'Demo-setup.exe', '--repo', 'github.com/' + repo, '--clobber',
   ]);
+});
+
+test('every release mutation explicitly selects GitHub.com and preserves the repository override', (t) => {
+  const pub = { ...demo(t), repo: 'other/app' };
+  const paths = { notes: 'notes.md', channelNotes: 'channel.md', file: (file) => file.name };
+  for (const step of [
+    { kind: 'create-version', files: pub.versionFiles },
+    { kind: 'upload-version', files: pub.versionFiles },
+    { kind: 'publish-version' },
+    { kind: 'create-channel', title: 'Demo' },
+    { kind: 'upload-channel', files: pub.stable },
+    { kind: 'edit-channel', title: 'Demo' },
+  ]) {
+    const args = ghArgs(step, pub, paths);
+    assert.equal(args[args.indexOf('--repo') + 1], 'github.com/other/app', step.kind);
+  }
 });
 
 test('channel notes link the version, the history and the permanent downloads', (t) => {

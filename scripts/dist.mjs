@@ -33,6 +33,8 @@ import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_REPO = 'x-quark/releases';
 export const SUMS_FILE = 'SHA256SUMS.txt';
+const GITHUB_HOST = 'github.com';
+const GITHUB_API_ROOT = `https://api.${GITHUB_HOST}`;
 const VERSION_ONLY_MARKER = '<!-- x-quark-dist: version-only -->';
 
 const SLUG = '[a-z0-9]+(?:-[a-z0-9]+)*';
@@ -53,8 +55,12 @@ export function versionTag(app, version) {
   return `${app}-v${version}`;
 }
 
+function qualifiedRepo(repo) {
+  return GITHUB_HOST + '/' + repo;
+}
+
 export function downloadUrl(repo, tag, name) {
-  return `https://github.com/${repo}/releases/download/${tag}/${name}`;
+  return `https://${qualifiedRepo(repo)}/releases/download/${tag}/${name}`;
 }
 
 /** `<app>-vX.Y.Z` is a version release, `<app>` a channel; anything else is ignored. */
@@ -464,7 +470,7 @@ export function describeStep(step, pub) {
 
 /** GitHub CLI arguments of a step; `paths` gives the notes files and the staged files. */
 export function ghArgs(step, pub, paths) {
-  const repo = ['--repo', pub.repo];
+  const repo = ['--repo', qualifiedRepo(pub.repo)];
   const files = () => step.files.map((file) => paths.file(file));
   switch (step.kind) {
     case 'create-version':
@@ -700,7 +706,7 @@ const say = (symbol, text) => console.log(`${symbol} ${text}`);
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 function ghStatus() {
-  const result = spawnSync('gh', ['auth', 'status', '--hostname', 'github.com'], { encoding: 'utf8' });
+  const result = spawnSync('gh', ['auth', 'status', '--hostname', GITHUB_HOST], { encoding: 'utf8' });
   return { available: !result.error, authenticated: !result.error && result.status === 0 };
 }
 
@@ -745,12 +751,12 @@ function observedVersionId(releases, tag, expectedId) {
 /** Every release; drafts are only visible through an authenticated `gh`. */
 async function listReleases(repo, authenticated) {
   if (authenticated) {
-    const pages = JSON.parse(ghRead(['api', '--paginate', '--slurp', `repos/${repo}/releases?per_page=100`]));
+    const pages = JSON.parse(ghRead(['api', '--hostname', GITHUB_HOST, '--paginate', '--slurp', `repos/${repo}/releases?per_page=100`]));
     return pages.flat().map(toRelease);
   }
   const releases = [];
   for (let page = 1; ; page += 1) {
-    const response = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`, {
+    const response = await fetch(`${GITHUB_API_ROOT}/repos/${repo}/releases?per_page=100&page=${page}`, {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': USER_AGENT },
     });
     if (!response.ok) throw new DistError(`API GitHub ${repo} : HTTP ${response.status}`);
@@ -845,7 +851,7 @@ async function verifyOnline(pub, versionId) {
 
     let release;
     try {
-      const url = 'https://api.github.com/repos/' + pub.repo + '/releases/tags/' + pub.tag;
+      const url = GITHUB_API_ROOT + '/repos/' + pub.repo + '/releases/tags/' + pub.tag;
       const response = await fetch(url, {
         headers: { Accept: 'application/vnd.github+json', 'User-Agent': USER_AGENT, 'Cache-Control': 'no-cache' },
       });
@@ -913,8 +919,8 @@ function verifiedDirectPlan(pub, { dryRun, expectedPlanSha256 }) {
     throw new DistError('--expected-plan-sha256 attend une empreinte SHA-256 de 64 caractères hexadécimaux minuscules');
   }
   const plan = {
-    format: 'x-quark/dist/version-only@1',
-    repository: pub.repo,
+    format: 'x-quark/dist/version-only@2',
+    repository: qualifiedRepo(pub.repo),
     tag: pub.tag,
     title: pub.name + ' ' + pub.version,
     notesSha256: createHash('sha256').update(pub.notes + '\n').digest('hex'),
@@ -934,8 +940,10 @@ async function publishCommand(options) {
     const pub = preparePublication(options, workDir);
     const directPlan = pub.versionOnly ? verifiedDirectPlan(pub, options) : null;
     const gh = ghStatus();
-    if (!options.dryRun && !gh.authenticated) throw new DistError('gh n’est pas connecté : gh auth login');
-    say('▶', `${pub.name} ${pub.version} → ${pub.repo}${options.dryRun ? ' (essai à blanc)' : ''}`);
+    if (!options.dryRun && !gh.authenticated) {
+      throw new DistError('gh n’est pas connecté à ' + GITHUB_HOST + ' : gh auth login --hostname ' + GITHUB_HOST);
+    }
+    say('▶', `${pub.name} ${pub.version} → ${qualifiedRepo(pub.repo)}${options.dryRun ? ' (essai à blanc)' : ''}`);
 
     const releases = await listReleases(pub.repo, gh.authenticated);
     const plan = await planOnlinePublication(pub, releases);

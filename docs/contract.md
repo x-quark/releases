@@ -31,7 +31,8 @@ nouvelle version.
 
 `publish-version` publie uniquement `<app>-vX.Y.Z` dans `x-quark/releases`, avec les fichiers versionnés
 et `SHA256SUMS.txt`. Une approbation explicite porte sur l’empreinte du plan de l’essai à blanc,
-qui lie le dépôt, le tag, le titre, les notes et la liste des fichiers avec leurs tailles et empreintes.
+qui lie le dépôt qualifié par `github.com`, le tag, le titre, les notes et la liste des fichiers
+avec leurs tailles et empreintes.
 La publication exige cette empreinte via `--expected-plan-sha256` et refuse tout écart avant
 d’interroger GitHub.
 Aucun `--stable`, `--manifest` ou `latest.json` n’entre dans cette opération. Les liens de téléchargement

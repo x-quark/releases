@@ -74,7 +74,7 @@ node dist.mjs publish --app rplace --name Rplace --version 1.0.1 \
 | `--stable` | `fichier=NomFixe` : copie du fichier dans le canal sous un nom fixe ; le fichier rejoint aussi la release de version ; répétable |
 | `--manifest` | Manifeste de mise à jour, dans la release de version et dans le canal, envoyé en dernier ; répétable |
 | `--dry-run` | Affiche ce qui serait fait, sans rien écrire |
-| `--repo` | Dépôt de distribution, `x-quark/releases` par défaut |
+| `--repo` | Dépôt sur GitHub.com au format propriétaire/nom, `x-quark/releases` par défaut |
 
 L’outil :
 
@@ -108,7 +108,9 @@ des notes et des fichiers avec le reçu local, puis soumettre au mainteneur l’
 `Plan direct SHA-256`, le tag source, le commit source et le pin de l’outil. Après son accord sur
 ces éléments, remplacer `--dry-run` par `--expected-plan-sha256 <empreinte-approuvée>`. L’outil
 refuse un plan absent ou divergent avant d’interroger GitHub. Garder la même empreinte en cas de
-reprise. Un nouvel essai produit une nouvelle demande d’approbation si son contenu change.
+reprise. Le nom du dépôt dans le plan inclut `github.com`. Le CLI reçoit cet hôte explicitement
+pour l’authentification, les lectures et la création. Une empreinte issue d’un plan antérieur
+sans hôte explicite exige un nouvel essai à blanc et une approbation.
 
 Le mode refuse `--stable`, `--manifest`, `latest.json` et un autre dépôt. Il copie et revalide
 les fichiers avant leur envoi, puis relit la version et vérifie anonymement l’empreinte de tous
