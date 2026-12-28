@@ -74,7 +74,7 @@ node dist.mjs publish --app rplace --name Rplace --version 1.0.1 \
 | `--stable` | `fichier=NomFixe` : copie du fichier dans le canal sous un nom fixe ; le fichier rejoint aussi la release de version ; répétable |
 | `--manifest` | Manifeste de mise à jour, dans la release de version et dans le canal, envoyé en dernier ; répétable |
 | `--dry-run` | Affiche ce qui serait fait, sans rien écrire |
-| `--repo` | Dépôt de distribution, `x-quark/releases` par défaut |
+| `--repo` | Dépôt sur GitHub.com au format propriétaire/nom, `x-quark/releases` par défaut |
 
 L’outil :
 
@@ -89,6 +89,45 @@ L’outil :
 
 Il est idempotent : après une interruption, relancer la même commande termine la publication ; si
 tout est déjà en ligne, il ne fait rien.
+
+### Publier uniquement une version
+
+Pour une diffusion directe approuvée, le mode `publish-version` s’exécute en local avec l’outil
+épinglé. Après vérification du reçu de provenance et approbation de l’inventaire et des notes,
+utiliser uniquement des fichiers versionnés, leurs signatures et les sommes de contrôle.
+Le nom de chaque paquet et de sa signature doit contenir la version complète du tag.
+
+```bash
+node dist.mjs publish-version --app x-tools --name x-tools --version 2.0.0 \
+  --notes notes.md --asset x-tools-2.0.0-windows-x64-setup.exe \
+  --asset x-tools-2.0.0-windows-x64-setup.exe.sig --asset x-tools-2.0.0-android.apk \
+  --asset x-tools-2.0.0-android.apk.sig --asset SHA256SUMS.txt --dry-run
+```
+
+L’essai doit viser seulement le tag `x-tools-v2.0.0` de `x-quark/releases`. Comparer les lignes
+des notes et des fichiers avec le reçu local, puis soumettre au mainteneur l’empreinte affichée
+`Plan direct SHA-256`, le tag source, le commit source et le pin de l’outil. Après son accord sur
+ces éléments, remplacer `--dry-run` par `--expected-plan-sha256 <empreinte-approuvée>`. L’outil
+refuse un plan absent ou divergent avant d’interroger GitHub. Garder la même empreinte en cas de
+reprise. Le nom du dépôt dans le plan inclut `github.com`. Le CLI reçoit cet hôte explicitement
+pour l’authentification, les lectures et la création. Une empreinte issue d’un plan antérieur
+sans hôte explicite exige un nouvel essai à blanc et une approbation.
+
+Le mode refuse `--stable`, `--manifest`, `latest.json` et un autre dépôt. Il copie et revalide
+les fichiers avant leur envoi, puis relit la version et vérifie anonymement l’empreinte de tous
+les téléchargements versionnés. Relever le même identifiant de release et les notes, en
+distinguant le commentaire de distribution généré.
+
+Si un `SHA256SUMS.txt` est fourni, l’outil vérifie avant tout appel à GitHub qu’il couvre les autres
+actifs, avec une seule ligne par nom de fichier et les bonnes empreintes. Il prépare au besoin une
+copie canonique à fins de ligne LF. L’empreinte du plan couvre les octets de cette copie. Le fichier
+fourni reste intact.
+
+Une release publique complète, à l’identité et aux octets identiques, est revérifiée sans écriture.
+Sur résultat incertain, brouillon existant ou release partielle, l’opérateur relit la liste complète
+avec les brouillons, et conserve tout identifiant déjà observé avant de décider d’une récupération.
+La commande refuse de compléter un brouillon ou une version publique partielle. Ne pas répéter une
+création dont l’issue est indéterminée. Le passage au canal est une autre opération soumise à accord.
 
 ## 4. Première publication d’une application
 
@@ -120,10 +159,18 @@ node scripts/dist.mjs check                 # tous les canaux et le catalogue
 node scripts/dist.mjs check --app rplace    # une application
 ```
 
-Pour chaque application : version la plus récente, `SHA256SUMS.txt` de chaque version, fichiers du
-canal identiques à des fichiers de la dernière version, manifestes valides, téléchargements
-anonymes, présence au catalogue. Le contrôle passe par `gh` s’il est connecté (brouillons visibles),
-sinon par l’API publique.
+Pour chaque application, le contrôle vérifie `SHA256SUMS.txt` de chaque version publiée. Lorsqu’un
+canal existe, il vérifie ses fichiers, ses manifestes, ses téléchargements anonymes et sa présence
+au catalogue. En présence de versions directes, le contrôle identifie la version réellement servie
+à partir des fichiers publics. Après une promotion séparée, le manifeste du canal peut désigner les
+paquets et signatures de la release directe figée. Avant chaque action sur le canal, la publication
+relit son état. En coexistence avec une version directe plus récente, le titre, les notes et les
+fichiers d’une version cible déjà publique doivent correspondre à la publication préparée.
+Si le manifeste déclaré est indisponible ou que la version servie reste
+ambiguë, l’opérateur doit réconcilier cet état avant la reprise. La lecture puis l’écriture sont
+deux appels GitHub. L’opérateur sérialise la publication et la promotion du même canal.
+`publish-version` ne crée pas de canal.
+Le contrôle passe par `gh` s’il est connecté (brouillons visibles), ou par l’API publique.
 
 ## 7. Sessions cloud et CI
 

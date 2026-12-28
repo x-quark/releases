@@ -19,7 +19,7 @@ avec Max avant la première publication. Il ne change jamais.
 | --- | --- |
 | Tag | `<app>-vX.Y.Z`, version SemVer stable, sans préversion |
 | Titre | `<Nom> X.Y.Z` |
-| Notes | Section de la version dans le journal des versions de l’application, en français |
+| Notes | Section de la version dans le journal des versions de l’application, en français. Pour une diffusion directe sans promotion, la langue publique du projet est admise avec l’accord de Max sur ce corps exact. |
 | Fichiers | Installeurs et paquets sous leur nom versionné, signatures de mise à jour (`.sig`), manifestes, `SHA256SUMS.txt` |
 | Latest | Jamais demandé (`--latest=false`) |
 
@@ -27,15 +27,49 @@ avec Max avant la première publication. Il ne change jamais.
 fourni. Une release de version publiée ne change plus : un fichier faux se corrige en publiant une
 nouvelle version.
 
+### Diffusion directe sans promotion
+
+`publish-version` publie uniquement `<app>-vX.Y.Z` dans `x-quark/releases`, avec les fichiers versionnés
+et `SHA256SUMS.txt`. Une approbation explicite porte sur l’empreinte du plan de l’essai à blanc,
+qui lie le dépôt qualifié par `github.com`, le tag, le titre, les notes et la liste des fichiers
+avec leurs tailles et empreintes.
+La publication exige cette empreinte via `--expected-plan-sha256` et refuse tout écart avant
+d’interroger GitHub.
+Aucun `--stable`, `--manifest` ou `latest.json` n’entre dans cette opération. Les liens de téléchargement
+sont les adresses versionnées du §4. La release permanente `<app>`, ses noms fixes et son manifeste
+restent inchangés. Le tag source de l’application est conservé dans le reçu de provenance de l’opérateur.
+
+Chaque actif autre que `SHA256SUMS.txt` contient la version complète `X.Y.Z` du tag dans son nom.
+Ce segment peut être précédé de `v`. Ses bornes sont le début ou la fin du nom, ou l’un des caractères
+`-`, `_` et `.`. Une suite numérique plus longue ne compte pas comme un segment de version.
+
+`SHA256SUMS.txt` couvre exactement ces actifs. Chaque ligne donne le nom de fichier sans chemin et
+l’empreinte des octets de cet actif. Les lignes malformées, les doublons, les fichiers hors inventaire
+et les empreintes fausses sont refusés. Le plan approuvé inclut la copie canonique, triée par nom,
+avec les empreintes en minuscules et des fins de ligne LF. Le contrôle compare le téléchargement
+du fichier de sommes à l’inventaire public et vérifie aussi son format canonique.
+
+L’outil ajoute le commentaire HTML réservé `<!-- x-quark-dist: version-only -->` à la fin des notes.
+Le corps des notes approuvé est vérifié séparément du commentaire généré. Le commentaire décrit
+le mode de publication initial et reste dans les notes de la release figée. L’audit vérifie les sommes
+de la version directe. Une promotion après diffusion directe exige une procédure séparée et
+approuvée. `publish` refuse de reprendre la même release version seule.
+
 ## 3. Canal `<app>`
 
 | Élément | Règle |
 | --- | --- |
-| Tag | `<app>`, créé à la première publication ; jamais supprimé, renommé ni déplacé |
+| Tag | `<app>`, créé à la première publication avec canal ; jamais supprimé, renommé ni déplacé |
 | Titre | `<Nom> X.Y.Z (dernière version)` |
 | Fichiers à nom fixe | Copies exactes de fichiers de la dernière version, sans numéro de version dans le nom |
-| Manifestes | Copies exactes des manifestes de la dernière version |
+| Manifestes | Copies exactes pour `publish` ; après une promotion séparée, un manifeste peut exister seulement sur le canal et désigner les paquets et signatures de la release versionnée figée |
 | Notes | Générées : liens vers la version, l’historique et les téléchargements permanents |
+
+Lorsqu’une version directe coexiste avec un canal, le contrôle résout la version réellement servie
+à partir des manifestes et téléchargements publics. Un canal composé uniquement de fichiers fixes
+doit permettre un rapprochement unique par leurs empreintes. Les liens fixes historiques restent
+accessibles. Si une version directe plus récente pourrait déjà être servie et que cette référence
+est absente ou incohérente, l’outil refuse la publication qui risquerait un recul.
 
 Noms fixes recommandés : `<Nom>-setup.exe` pour l’installeur Windows, `<Nom>-android.apk` pour
 Android. Un nom fixe est un lien permanent : il se choisit une fois. Un fichier du canal qui ne fait
@@ -74,6 +108,8 @@ adresse de dépôt privé, une adresse vers le canal ou vers une autre version.
   refusé.
 
 ## 6. Ordre de publication
+
+L’opération `publish` comprend la mise à jour du canal dans cet ordre.
 
 1. Release de version complète, `SHA256SUMS.txt` compris.
 2. Fichiers à nom fixe du canal.
