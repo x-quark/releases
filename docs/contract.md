@@ -39,6 +39,16 @@ Aucun `--stable`, `--manifest` ou `latest.json` n’entre dans cette opération.
 sont les adresses versionnées du §4. La release permanente `<app>`, ses noms fixes et son manifeste
 restent inchangés. Le tag source de l’application est conservé dans le reçu de provenance de l’opérateur.
 
+Chaque actif autre que `SHA256SUMS.txt` contient la version complète `X.Y.Z` du tag dans son nom.
+Ce segment peut être précédé de `v`. Ses bornes sont le début ou la fin du nom, ou l’un des caractères
+`-`, `_` et `.`. Une suite numérique plus longue ne compte pas comme un segment de version.
+
+`SHA256SUMS.txt` couvre exactement ces actifs. Chaque ligne donne le nom de fichier sans chemin et
+l’empreinte des octets de cet actif. Les lignes malformées, les doublons, les fichiers hors inventaire
+et les empreintes fausses sont refusés. Le plan approuvé inclut la copie canonique, triée par nom,
+avec les empreintes en minuscules et des fins de ligne LF. Le contrôle compare le téléchargement
+du fichier de sommes à l’inventaire public et vérifie aussi son format canonique.
+
 L’outil ajoute le commentaire HTML réservé `<!-- x-quark-dist: version-only -->` à la fin des notes.
 Le corps des notes approuvé est vérifié séparément du commentaire généré. Le commentaire décrit
 le mode de publication initial et reste dans les notes de la release figée. L’audit vérifie les sommes

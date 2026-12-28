@@ -95,6 +95,7 @@ tout est déjà en ligne, il ne fait rien.
 Pour une diffusion directe approuvée, le mode `publish-version` s’exécute en local avec l’outil
 épinglé. Après vérification du reçu de provenance et approbation de l’inventaire et des notes,
 utiliser uniquement des fichiers versionnés, leurs signatures et les sommes de contrôle.
+Le nom de chaque paquet et de sa signature doit contenir la version complète du tag.
 
 ```bash
 node dist.mjs publish-version --app x-tools --name x-tools --version 2.0.0 \
@@ -116,6 +117,11 @@ Le mode refuse `--stable`, `--manifest`, `latest.json` et un autre dépôt. Il c
 les fichiers avant leur envoi, puis relit la version et vérifie anonymement l’empreinte de tous
 les téléchargements versionnés. Relever le même identifiant de release et les notes, en
 distinguant le commentaire de distribution généré.
+
+Si un `SHA256SUMS.txt` est fourni, l’outil vérifie avant tout appel à GitHub qu’il couvre les autres
+actifs, avec une seule ligne par nom de fichier et les bonnes empreintes. Il prépare au besoin une
+copie canonique à fins de ligne LF. L’empreinte du plan couvre les octets de cette copie. Le fichier
+fourni reste intact.
 
 Une release publique complète, à l’identité et aux octets identiques, est revérifiée sans écriture.
 Sur résultat incertain, brouillon existant ou release partielle, l’opérateur relit la liste complète

@@ -181,9 +181,7 @@ export function sumsText(files) {
   return `${lines.join('\n')}\n`;
 }
 
-/** Files (local or online, with a `sha256:` digest) that a SHA256SUMS.txt does not cover. */
-export function sumsProblems(text, files) {
-  const sums = parseSums(text);
+function checksumCoverageProblems(sums, files) {
   const problems = [];
   for (const file of files) {
     if (file.name === SUMS_FILE) continue;
@@ -192,6 +190,33 @@ export function sumsProblems(text, files) {
     else if (!file.digest || expected !== hex(file.digest)) problems.push(`empreinte de ${file.name} fausse dans ${SUMS_FILE}`);
   }
   return problems;
+}
+
+/** Files (local or online, with a SHA-256 digest) that a SHA256SUMS.txt does not cover. */
+export function sumsProblems(text, files) {
+  return checksumCoverageProblems(parseSums(text), files);
+}
+
+function directSumsProblems(text, files) {
+  const expected = new Set(files.filter(({ name }) => name !== SUMS_FILE).map(({ name }) => name));
+  const sums = new Map();
+  const problems = [];
+  const lines = text.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  for (const [index, line] of lines.entries()) {
+    const match = /^([0-9a-f]{64}) [ *](.+)$/i.exec(line);
+    const location = SUMS_FILE + ', ligne ' + (index + 1);
+    if (!match || match[0] !== line || !ASSET_RE.test(match[2])) {
+      problems.push(location + ' : empreinte ou nom de fichier invalide');
+    } else if (!expected.has(match[2])) {
+      problems.push(location + ' : fichier hors inventaire');
+    } else if (sums.has(match[2])) {
+      problems.push(location + ' : fichier en double');
+    } else {
+      sums.set(match[2], match[1].toLowerCase());
+    }
+  }
+  return [...problems, ...checksumCoverageProblems(sums, files)];
 }
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -234,6 +259,29 @@ function assertUnique(names, where) {
   }
 }
 
+function assertDirectFiles(files, version) {
+  const names = files.map(({ name }) => name);
+  const payloads = names.filter((name) => name !== SUMS_FILE);
+  if (!payloads.length) throw new DistError('publish-version exige au moins un fichier de version');
+  if (names.some((name) => typeof name !== 'string' || !ASSET_RE.test(name))) {
+    throw new DistError('nom de fichier refusé pour la diffusion directe');
+  }
+  if (names.some((name) => name.toLowerCase() === 'latest.json')) {
+    throw new DistError('publish-version refuse latest.json, y compris via --asset');
+  }
+  const dotted = names.find((name) => name.endsWith('.'));
+  if (dotted) throw new DistError('nom de fichier terminé par un point : ' + dotted);
+  // The generated checksum file also occupies a name in the shared staging directory.
+  if (!names.includes(SUMS_FILE)) names.push(SUMS_FILE);
+  assertUnique(names.map((name) => name.toLowerCase()), 'release de version (casse ignorée)');
+  for (const name of payloads) {
+    const tokens = name.matchAll(/(?:^|[._-])v?([0-9]+(?:\.[0-9]+){2,})(?=$|[._-])/gi);
+    if (![...tokens].some(([, token]) => token === version)) {
+      throw new DistError('nom de fichier « ' + name + ' » : la version ' + version + ' doit être un segment entier');
+    }
+  }
+}
+
 /**
  * Validates a publication from its options and local files, without network access.
  * Writes SHA256SUMS.txt into `workDir` when the caller does not provide one.
@@ -257,12 +305,6 @@ export function preparePublication(options, workDir) {
   if (notes.includes(VERSION_ONLY_MARKER)) throw new DistError('marqueur de distribution réservé dans les notes');
 
   const assets = (options.assets ?? []).map((path) => readLocal(path));
-  if (versionOnly) {
-    if (!assets.some((file) => file.name !== SUMS_FILE)) throw new DistError('publish-version exige au moins un fichier de version');
-    if (assets.some((file) => file.name.toLowerCase() === 'latest.json')) {
-      throw new DistError('publish-version refuse latest.json, y compris via --asset');
-    }
-  }
   const stable = (options.stable ?? []).map((spec) => {
     const at = spec.lastIndexOf('=');
     if (at <= 0 || at === spec.length - 1) throw new DistError(`--stable attend <fichier>=<NomFixe> : ${spec}`);
@@ -282,17 +324,28 @@ export function preparePublication(options, workDir) {
 
   let versionFiles = [...assets, ...manifests];
   const sums = versionFiles.find((file) => file.name === SUMS_FILE);
-  if (versionOnly) {
-    // All version-only assets share one staging directory, including generated checksums.
-    const names = versionFiles.map((file) => file.name);
-    if (!sums) names.push(SUMS_FILE);
-    const dotted = names.find((name) => name.endsWith('.'));
-    if (dotted) throw new DistError('nom de fichier terminé par un point : ' + dotted);
-    assertUnique(names.map((name) => name.toLowerCase()), 'release de version (casse ignorée)');
-  }
+  if (versionOnly) assertDirectFiles(versionFiles, options.version);
   if (sums) {
-    const problems = sumsProblems(readFileSync(sums.path, 'utf8'), versionFiles);
+    const bytes = readFileSync(sums.path);
+    if (versionOnly) {
+      const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+      if (!samePayload({ digest, size: bytes.length }, sums)) {
+        throw new DistError(SUMS_FILE + ' a changé pendant la préparation');
+      }
+    }
+    const text = bytes.toString('utf8');
+    const validate = versionOnly ? directSumsProblems : sumsProblems;
+    const problems = validate(text, versionFiles);
     if (problems.length) throw new DistError(`${SUMS_FILE} fourni incomplet :\n  ${problems.join('\n  ')}`);
+    if (versionOnly) {
+      const canonical = sumsText(versionFiles);
+      if (text !== canonical) {
+        // The approved plan covers the canonical copy. Leave the caller's file intact.
+        const path = join(mkdtempSync(join(workDir, 'sums-')), SUMS_FILE);
+        writeFileSync(path, canonical);
+        versionFiles[versionFiles.indexOf(sums)] = readLocal(path);
+      }
+    }
   } else {
     const path = join(workDir, SUMS_FILE);
     writeFileSync(path, sumsText(versionFiles));
@@ -656,12 +709,31 @@ async function inspectApp(repo, app, { channel, versions }, io) {
   if (!versions.length) return { problems: [`aucune release ${app}-vX.Y.Z publiée`] };
   const problems = [];
   for (const release of versions) {
-    if (!release.assets.some((asset) => asset.name === SUMS_FILE)) {
+    const sums = release.assets.find((asset) => asset.name === SUMS_FILE);
+    if (!sums) {
       problems.push(`${release.tag} : ${SUMS_FILE} absent`);
       continue;
     }
-    const text = await io.text(downloadUrl(repo, release.tag, SUMS_FILE));
-    for (const problem of sumsProblems(text, release.assets)) problems.push(`${release.tag} : ${problem}`);
+    const url = downloadUrl(repo, release.tag, SUMS_FILE);
+    if (isVersionOnly(release)) {
+      try {
+        assertDirectFiles(release.assets, parseTag(release.tag).version);
+        const bytes = await verifiedPublicBytes(url, sums, io);
+        const text = bytes.toString('utf8');
+        const releaseProblems = directSumsProblems(text, release.assets);
+        if (!releaseProblems.length && text !== sumsText(release.assets)) {
+          releaseProblems.push(SUMS_FILE + ' : format non canonique pour la diffusion directe');
+        }
+        for (const problem of releaseProblems) {
+          problems.push(release.tag + ' : ' + problem);
+        }
+      } catch (error) {
+        problems.push(release.tag + ' : ' + error.message);
+      }
+    } else {
+      const text = await io.text(url);
+      for (const problem of sumsProblems(text, release.assets)) problems.push(release.tag + ' : ' + problem);
+    }
   }
   if (!channel) {
     if (versions.some((release) => !isVersionOnly(release))) problems.push('canal ' + app + ' absent');

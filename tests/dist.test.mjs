@@ -357,6 +357,169 @@ test('publish-version rejects channel options and requires a versioned payload',
   assert.throws(() => preparePublication({ ...options, assets: [write(SUMS_FILE, '')] }, dir), /au moins un fichier/);
 });
 
+const directInstaller = 'Demo_2.0.0.exe';
+const directInstallerBytes = 'synthetic installer';
+const directSum = digest(directInstallerBytes).slice(7);
+const directSumLine = directSum + '  ' + directInstaller + '\n';
+
+function directFixture(t) {
+  const { dir, write } = workspace(t);
+  const options = {
+    command: 'publish-version',
+    app: 'demo',
+    name: 'Demo',
+    version: '2.0.0',
+    notes: write('notes.md', 'Version notes'),
+    assets: [write(directInstaller, directInstallerBytes)],
+  };
+  return { dir, write, options };
+}
+
+const rejectedChecksumRows = [
+  ['a malformed note', directSumLine + 'fixture-only note\n'],
+  ['a malformed digest', directSumLine + 'abc  Demo_2.0.0_extra.exe\n'],
+  ['an empty row', directSumLine + '\n'],
+  ['leading whitespace', ' ' + directSumLine],
+  ['trailing whitespace', directSumLine.replace('\n', ' \n')],
+  ['a path with a slash', directSumLine + directSum + '  fixture/' + directInstaller + '\n'],
+  ['a path with a backslash', directSumLine + directSum + '  fixture\\' + directInstaller + '\n'],
+  ['an unknown basename', directSumLine + directSum + '  Demo_2.0.0_extra.exe\n'],
+  ['the checksum file itself', directSumLine + directSum + '  ' + SUMS_FILE + '\n'],
+  ['a duplicate with the same digest', directSumLine.repeat(2)],
+  ['a conflicting duplicate before the valid row', '0'.repeat(64) + '  ' + directInstaller + '\n' + directSumLine],
+];
+
+test('publish-version rejects malformed and out-of-inventory checksum rows', async (t) => {
+  for (const [description, text] of rejectedChecksumRows) {
+    await t.test(description, (subtest) => {
+      const { dir, write, options } = directFixture(subtest);
+      options.assets.push(write(SUMS_FILE, text));
+      assert.throws(() => preparePublication(options, dir), /SHA256SUMS\.txt/);
+    });
+  }
+});
+
+test('publish-version writes canonical sums without modifying the supplied file', (t) => {
+  const { dir, write, options } = directFixture(t);
+  const signature = directInstaller + '.sig';
+  const signatureBytes = 'synthetic signature';
+  const signatureSum = digest(signatureBytes).slice(7) + '  ' + signature;
+  const sums = signatureSum + '\r\n' + directSum.toUpperCase() + ' *' + directInstaller + '\r\n';
+  const supplied = write(SUMS_FILE, sums);
+  options.assets.push(write(signature, signatureBytes), supplied);
+
+  const pub = preparePublication(options, dir);
+  const checksum = pub.versionFiles.find(({ name }) => name === SUMS_FILE);
+  const canonical = directSumLine + signatureSum + '\n';
+  assert.equal(checksum.digest, digest(canonical));
+  assert.equal(readFileSync(checksum.path, 'utf8'), canonical);
+  assert.equal(readFileSync(supplied, 'utf8'), sums);
+  assert.deepEqual(pub.versionFiles.map(({ name }) => name), [directInstaller, signature, SUMS_FILE]);
+});
+
+test('publish-version rejects missing and incorrect checksum entries', (t) => {
+  const { dir, write, options } = directFixture(t);
+  const sumsPath = write(SUMS_FILE, '');
+  options.assets.push(sumsPath);
+  assert.throws(() => preparePublication(options, dir), /SHA256SUMS\.txt/);
+  write(SUMS_FILE, '0'.repeat(64) + '  ' + directInstaller + '\n');
+  assert.throws(() => preparePublication(options, dir), /empreinte.*fausse/);
+});
+
+test('publish retains its historical checksum parsing for a standing channel', (t) => {
+  const version = '1.2.0';
+  const installer = 'Demo_1.2.0_x64-setup.exe';
+  const sums = [
+    digest('installer ' + version).slice(7) + '  ' + installer,
+    digest('signature ' + version).slice(7) + '  ' + installer + '.sig',
+    digest(manifest(version)).slice(7) + '  latest.json',
+    digest('fixture').slice(7) + '  extra.txt',
+    'fixture-only note',
+    '',
+  ].join('\n');
+
+  const pub = demo(t, { version, sums });
+  assert.equal(pub.versionOnly, false);
+  assert.equal(pub.versionFiles.find(({ name }) => name === SUMS_FILE).digest, digest(sums));
+  assert.deepEqual(planPublication(pub, published(pub)).problems, []);
+});
+
+test('publish-version requires the exact version as a filename component', async (t) => {
+  const mismatches = [
+    'Demo-setup.exe',
+    'Demo_2.1.0.exe',
+    'Demo_12.0.0.exe',
+    'Demo_2.0.01.exe',
+    'Demo_1.2.0.0.exe',
+    'Demo_2.0.0.4.exe',
+    'Demo_2.0.0beta.exe',
+  ];
+  for (const name of mismatches) {
+    await t.test(name, (subtest) => {
+      const { dir, write, options } = directFixture(subtest);
+      options.assets = [write(name, directInstallerBytes)];
+      assert.throws(() => preparePublication(options, dir), /nom de fichier.*version 2\.0\.0/);
+    });
+  }
+});
+
+test('publish-version accepts exact version components in packages and signatures', (t) => {
+  const { dir, write, options } = directFixture(t);
+  const names = ['Demo-v2.0.0.tar.gz', 'Demo.2.0.0.7z', 'Demo_2.0.0_windows-x64.exe.sig'];
+  options.assets = names.map((name) => write(name, directInstallerBytes));
+
+  const pub = preparePublication(options, dir);
+  const checksum = pub.versionFiles.find(({ name }) => name === SUMS_FILE);
+  assert.equal(readFileSync(checksum.path, 'utf8'), names.slice().sort()
+    .map((name) => directSum + '  ' + name + '\n').join(''));
+});
+
+function auditDirect(text, { name = directInstaller, expectedText = text } = {}) {
+  const tag = 'demo-v2.0.0';
+  const url = downloadUrl(repo, tag, SUMS_FILE);
+  const read = async (target) => {
+    assert.equal(target, url);
+    return Buffer.from(text);
+  };
+  const entry = groupByApp([online(tag, [
+    { name, size: Buffer.byteLength(directInstallerBytes), digest: digest(directInstallerBytes) },
+    { name: SUMS_FILE, size: Buffer.byteLength(expectedText), digest: digest(expectedText) },
+  ], { body: 'Version notes\n\n<!-- x-quark-dist: version-only -->' })]).get('demo');
+  return auditApp(repo, 'demo', entry, {
+    bytes: read,
+    text: async (target) => (await read(target)).toString('utf8'),
+  });
+}
+
+test('direct release audit rejects the same invalid checksum rows as preparation', async (t) => {
+  for (const [description, text] of rejectedChecksumRows) {
+    await t.test(description, async () => {
+      const problems = await auditDirect(text);
+      assert.match(problems.join('\n'), /demo-v2\.0\.0.*SHA256SUMS\.txt/);
+    });
+  }
+});
+
+test('direct release audit checks the tagged version in the published filenames', async () => {
+  const name = 'Demo-setup.exe';
+  const problems = await auditDirect(directSum + '  ' + name + '\n', { name });
+  assert.match(problems.join('\n'), /nom de fichier.*version 2\.0\.0/);
+});
+
+test('direct release audit verifies the checksum download against the release inventory', async () => {
+  const changedText = directSum.toUpperCase() + '  ' + directInstaller + '\n';
+  assert.equal(changedText.length, directSumLine.length);
+  assert.notEqual(changedText, directSumLine);
+  assert.match((await auditDirect(changedText, { expectedText: directSumLine })).join('\n'),
+    /contenu public différent de l’inventaire/);
+  assert.deepEqual(await auditDirect(directSumLine), []);
+});
+
+test('direct release audit requires canonical published checksum bytes', async () => {
+  const alternate = directSum.toUpperCase() + ' *' + directInstaller + '\r\n';
+  assert.match((await auditDirect(alternate)).join('\n'), /SHA256SUMS\.txt.*non canonique/);
+});
+
 test('a later direct release remains audited without becoming the version of the standing channel', async (t) => {
   const old = demo(t);
   const { dir, write } = workspace(t);
@@ -388,7 +551,7 @@ test('a later direct release remains audited without becoming the version of the
   const reads = [];
   const io = {
     text: async (url) => { reads.push(url); return sums.get(url); },
-    bytes: async (url) => Buffer.from(sums.get(url)),
+    bytes: async (url) => { reads.push(url); return Buffer.from(sums.get(url)); },
     size: async (url) => sizes.get(url),
     digest: async (url) => old.stable.find((file) => downloadUrl(repo, old.app, file.name) === url)?.digest,
   };
